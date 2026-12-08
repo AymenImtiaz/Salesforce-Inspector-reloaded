@@ -27,7 +27,7 @@
  *
  * In the browser there is no packaged Apex, so each phase runs as ANONYMOUS
  * Apex via the Tooling API's executeAnonymous. The anonymous block contains the
- * app's Apex logic verbatim (as local classes) and surfaces its result by
+ * app's Apex logic (as local classes) and surfaces its result by
  * throwing an exception whose message is the result — executeAnonymous returns
  * that message directly in `exceptionMessage`, so no debug-log/TraceFlag round
  * trip is needed. A sentinel prefix marks our intentional "result" throws so we
@@ -40,6 +40,12 @@
 import {sfConn, apiVersion} from "./inspector.js";
 
 export const UNABLE_TO_EVALUATE = "Unable to evaluate";
+// Shown on hover for a field the running user can't read (FLS / object access).
+export const NO_ACCESS = "No access";
+// Result shown when evaluation fails because the formula uses such a field.
+export const NO_ACCESS_RESULT = "No access to some fields";
+// Result shown when the formula is too long to send to Salesforce for evaluation.
+export const TOO_LONG_TO_EVALUATE = "Formula too long to evaluate";
 
 // Marks a deliberate "here is the result" throw from our anonymous Apex so we
 // can distinguish it from a real compile/runtime error.
@@ -276,14 +282,20 @@ function apexStr(s) {
 
 // The shared FormulaDataFetcher logic (extractFieldReferences, queryRecord,
 // field-value/type fetching, globals) + the app's error-string constants and
-// FORMULA_FUNCTIONS set, as a self-contained local Apex class. Ported VERBATIM
-// from FormulaDataFetcher.cls / PrettifierConstants.cls (only `public with
-// sharing class X {` headers changed to local `class X {`, and @AuraEnabled/
-// @TestVisible annotations dropped — they're meaningless in anonymous Apex).
-const APEX_FETCHER = `
+// FORMULA_FUNCTIONS set, as a self-contained local Apex class. Ported from
+// FormulaDataFetcher.cls / PrettifierConstants.cls with these deliberate changes:
+// local `class X {` headers (no annotations — meaningless in anonymous Apex);
+// WITH USER_MODE instead of WITH SECURITY_ENFORCED (removed in API 64+); a
+// full-path access check plus a per-field retry so one unreadable field doesn't
+// blank the whole record; and noAccessFields reporting for the "No access" UI.
+// Split in three so the evaluate step can send only what it uses (see the
+// "Script too large" note below): HEAD opens the FpFetcher class, CORE holds
+// the methods FpEval calls, DATA the field-value/type/global fetching that only
+// the fetch step needs. Each assembled block closes the class itself.
+const APEX_FETCHER_HEAD = `
 class FpResultException extends Exception {}
-class FpFetchResult { public Map<String,Object> fieldValues; public Map<String,String> fieldTypes;
-  public FpFetchResult(){ this.fieldValues = new Map<String,Object>(); this.fieldTypes = new Map<String,String>(); } }
+class FpFetchResult { public Map<String,Object> fieldValues; public Map<String,String> fieldTypes; public Set<String> noAccessFields;
+  public FpFetchResult(){ this.fieldValues = new Map<String,Object>(); this.fieldTypes = new Map<String,String>(); this.noAccessFields = new Set<String>(); } }
 class FpFetcher {
   final String FIELD_SEPARATOR = '.';
   final String GLOBAL_USER = '$User';
@@ -305,7 +317,115 @@ class FpFetcher {
     'TODAY','TRIM','TRUNC','UNIXTIMESTAMP','UPPER','VALUE','WEEKDAY','YEAR',
     'TRUE','FALSE','NULL'
   };
+  // Field references the running user can't read (FLS / object access). Reported to
+  // the client so the UI can say "No access" instead of showing a misleading null.
+  public Set<String> noAccessFields = new Set<String>();
 
+`;
+
+const APEX_FETCHER_CORE = `
+  public Set<String> extractFieldReferences(String formula) {
+    Set<String> fields = new Set<String>();
+    String cleanFormula = formula
+      .replaceAll('\\\\u200B', '')
+      .replaceAll('/\\\\*.*?\\\\*/', '')
+      .replaceAll('"[^"]*"', '');
+    List<String> tokens = cleanFormula.split('[^A-Za-z0-9_\\\\.\\\\$:]');
+    for (String token : tokens) {
+      if (String.isNotBlank(token) && !token.isNumeric() && !FORMULA_FUNCTIONS.contains(token.toUpperCase())) {
+        fields.add(token);
+      }
+    }
+    return fields;
+  }
+
+  public SObject queryRecord(String objectApiName, Id recordId, Set<String> fieldReferences, Schema.SObjectType objType, Schema.DescribeSObjectResult objDescribe) {
+    try {
+      String validatedObjectName = objDescribe.getName();
+      if (String.isBlank(validatedObjectName) || validatedObjectName != objectApiName) return null;
+      Set<String> accessibleFields = new Set<String>();
+      Map<String,Schema.SObjectField> fieldMap = objDescribe.fields.getMap();
+      for (String fieldRef : fieldReferences) {
+        String access = pathAccess(fieldRef, fieldMap);
+        if (access == 'ok') accessibleFields.add(fieldRef);
+        else if (access == 'noaccess') noAccessFields.add(fieldRef);
+      }
+      if (accessibleFields.isEmpty()) return null;
+      try {
+        return queryFields(validatedObjectName, recordId, accessibleFields);
+      } catch (QueryException qe) {
+        // One unreadable field fails the whole USER_MODE query. Rather than losing
+        // every value, find the fields that fail on their own, drop them, and
+        // re-query. Capped, and only if the remaining SOQL budget covers it, since
+        // a LimitException can't be caught.
+        if (accessibleFields.size() > 40 || Limits.getLimitQueries() - Limits.getQueries() <= accessibleFields.size() + 5) return null;
+        Set<String> queryable = new Set<String>();
+        for (String fieldRef : accessibleFields) {
+          try { queryFields(validatedObjectName, recordId, new Set<String>{ fieldRef }); queryable.add(fieldRef); }
+          // Salesforce reports a hidden field and a nonexistent one identically
+          // ("No such column"), so don't label these "No access" — pathAccess()
+          // already flagged the hidden ones it could see via describe.
+          catch (QueryException fieldEx) { /* drop it */ }
+        }
+        return queryable.isEmpty() ? null : queryFields(validatedObjectName, recordId, queryable);
+      }
+    } catch (Exception e) { return null; }
+  }
+
+  SObject queryFields(String objectName, Id recordId, Set<String> fieldRefs) {
+    List<String> soqlFields = new List<String>();
+    for (String fieldRef : fieldRefs) soqlFields.add(convertToSoqlPath(fieldRef));
+    String query = 'SELECT ' + String.join(soqlFields, ', ') + ' FROM ' + objectName + ' WHERE Id = :recordId WITH USER_MODE LIMIT 1';
+    List<SObject> records = Database.query(query);
+    return records.isEmpty() ? null : records[0];
+  }
+
+  // Classifies a field reference as 'ok', 'noaccess' (a field or related object on
+  // its path isn't readable) or 'unknown' (base field doesn't exist). The first hop
+  // keeps the app's exact resolution rules; later hops are checked too, so a hidden
+  // field deep in a path (e.g. Owner.Profile.Name) is caught before querying. A hop
+  // that can't be resolved (e.g. a polymorphic lookup) is left for the query to decide.
+  String pathAccess(String fieldRef, Map<String,Schema.SObjectField> fieldMap) {
+    String baseField = fieldRef.contains('.') ? fieldRef.substringBefore('.') : fieldRef;
+    baseField = baseField.contains(':') ? baseField.substringBefore(':') : baseField;
+    Schema.SObjectField field = fieldMap.get(baseField);
+    if (field == null && !baseField.endsWith('Id') && !baseField.endsWith('__r')) field = fieldMap.get(baseField + 'Id');
+    if (field == null && baseField.endsWith('__r')) field = fieldMap.get(baseField.replace('__r','__c'));
+    if (field == null) return 'unknown';
+    Schema.DescribeFieldResult dfr = field.getDescribe();
+    if (!dfr.isAccessible()) return 'noaccess';
+    List<String> parts = convertToSoqlPath(fieldRef).split('\\\\.');
+    for (Integer i = 1; i < parts.size(); i++) {
+      List<Schema.SObjectType> referenceTo = dfr.getReferenceTo();
+      // Polymorphic (What, Who, Owner on Case/Lead): the target depends on the
+      // record, so let the USER_MODE query decide instead of guessing referenceTo[0].
+      if (referenceTo.size() != 1) return 'ok';
+      Schema.DescribeSObjectResult nextObj = referenceTo[0].getDescribe();
+      if (!nextObj.isAccessible()) return 'noaccess';
+      String name = parts[i];
+      Map<String,Schema.SObjectField> nextMap = nextObj.fields.getMap();
+      Schema.SObjectField next = nextMap.get(name);
+      Boolean isHop = i < parts.size() - 1;
+      if (next == null && isHop && name.endsWithIgnoreCase('__r')) next = nextMap.get(name.substringBeforeLast('__r') + '__c');
+      if (next == null && isHop && !name.endsWith('Id')) next = nextMap.get(name + 'Id');
+      if (next == null) return 'ok';
+      dfr = next.getDescribe();
+      if (!dfr.isAccessible()) return 'noaccess';
+    }
+    return 'ok';
+  }
+
+  String convertToSoqlPath(String fieldPath) {
+    if (!fieldPath.contains(':')) return fieldPath;
+    Integer colonIndex = fieldPath.indexOf(':');
+    Integer nextDotIndex = fieldPath.indexOf('.', colonIndex);
+    if (nextDotIndex == -1) return fieldPath.substring(0, colonIndex);
+    return fieldPath.substring(0, colonIndex) + fieldPath.substring(nextDotIndex);
+  }
+
+`;
+
+const APEX_FETCHER_DATA = `
   public FpFetchResult fetchFieldData(String formula, String objectApiName, Id recordId) {
     FpFetchResult result = new FpFetchResult();
     Set<String> fieldReferences = extractFieldReferences(formula);
@@ -313,6 +433,7 @@ class FpFetcher {
       Schema.SObjectType objType = recordId.getSObjectType();
       result.fieldValues = fetchFieldValues(objectApiName, recordId, fieldReferences, result.fieldTypes, objType);
     }
+    result.noAccessFields = noAccessFields;
     return result;
   }
 
@@ -323,8 +444,12 @@ class FpFetcher {
     // Record fields need object access; globals ($User, $Setup, $CustomMetadata, …)
     // are independent and must still resolve when the record object is locked down.
     Schema.DescribeSObjectResult objDescribe = objType.getDescribe();
-    if (objDescribe.isAccessible() && !categorizedFields.get('main').isEmpty()) {
-      fetchMainObjectFields(values, fieldTypes, objectApiName, recordId, categorizedFields.get('main'), objType, objDescribe);
+    if (!categorizedFields.get('main').isEmpty()) {
+      if (objDescribe.isAccessible()) {
+        fetchMainObjectFields(values, fieldTypes, objectApiName, recordId, categorizedFields.get('main'), objType, objDescribe);
+      } else {
+        noAccessFields.addAll(categorizedFields.get('main'));
+      }
     }
     Set<String> globalKeys = new Set<String>{ GLOBAL_USER, GLOBAL_PROFILE, GLOBAL_ORGANIZATION, GLOBAL_USERROLE };
     for (String globalKey : globalKeys) {
@@ -339,21 +464,6 @@ class FpFetcher {
       fetchSetupFields(values, fieldTypes, categorizedFields.get(GLOBAL_SETUP));
     }
     return values;
-  }
-
-  public Set<String> extractFieldReferences(String formula) {
-    Set<String> fields = new Set<String>();
-    String cleanFormula = formula
-      .replaceAll('\\\\u200B', '')
-      .replaceAll('/\\\\*.*?\\\\*/', '')
-      .replaceAll('"[^"]*"', '');
-    List<String> tokens = cleanFormula.split('[^A-Za-z0-9_\\\\.\\\\$:]');
-    for (String token : tokens) {
-      if (String.isNotBlank(token) && !token.isNumeric() && !FORMULA_FUNCTIONS.contains(token.toUpperCase())) {
-        fields.add(token);
-      }
-    }
-    return fields;
   }
 
   void populateFieldTypes(Map<String,String> fieldTypes, Set<String> fieldRefs, Schema.SObjectType objType, Schema.DescribeSObjectResult objDescribe) {
@@ -417,29 +527,6 @@ class FpFetcher {
     return null;
   }
 
-  public SObject queryRecord(String objectApiName, Id recordId, Set<String> fieldReferences, Schema.SObjectType objType, Schema.DescribeSObjectResult objDescribe) {
-    try {
-      String validatedObjectName = objDescribe.getName();
-      if (String.isBlank(validatedObjectName) || validatedObjectName != objectApiName) return null;
-      Set<String> accessibleFields = new Set<String>();
-      Map<String,Schema.SObjectField> fieldMap = objDescribe.fields.getMap();
-      for (String fieldRef : fieldReferences) {
-        String baseField = fieldRef.contains('.') ? fieldRef.substringBefore('.') : fieldRef;
-        baseField = baseField.contains(':') ? baseField.substringBefore(':') : baseField;
-        Schema.SObjectField field = fieldMap.get(baseField);
-        if (field == null && !baseField.endsWith('Id') && !baseField.endsWith('__r')) field = fieldMap.get(baseField + 'Id');
-        if (field == null && baseField.endsWith('__r')) field = fieldMap.get(baseField.replace('__r','__c'));
-        if (field != null && field.getDescribe().isAccessible()) accessibleFields.add(fieldRef);
-      }
-      if (accessibleFields.isEmpty()) return null;
-      List<String> soqlFields = new List<String>();
-      for (String fieldRef : accessibleFields) soqlFields.add(convertToSoqlPath(fieldRef));
-      String query = 'SELECT ' + String.join(soqlFields, ', ') + ' FROM ' + validatedObjectName + ' WHERE Id = :recordId WITH SECURITY_ENFORCED LIMIT 1';
-      List<SObject> records = Database.query(query);
-      return records.isEmpty() ? null : records[0];
-    } catch (QueryException e) { return null; } catch (Exception e) { return null; }
-  }
-
   void fetchMainObjectFields(Map<String,Object> values, Map<String,String> fieldTypes, String objectApiName, Id recordId, Set<String> fieldReferences, Schema.SObjectType objType, Schema.DescribeSObjectResult objDescribe) {
     populateFieldTypes(fieldTypes, fieldReferences, objType, objDescribe);
     SObject record = queryRecord(objectApiName, recordId, fieldReferences, objType, objDescribe);
@@ -465,7 +552,9 @@ class FpFetcher {
     for (String field : fields) {
       String fieldName = String.isNotBlank(prefix) ? field.replace(prefix + FIELD_SEPARATOR, '') : field;
       Schema.SObjectField sField = fieldMap.get(fieldName);
-      if (sField != null && sField.getDescribe().isAccessible()) accessibleFields.add(fieldName);
+      if (sField == null) continue;
+      if (sField.getDescribe().isAccessible()) accessibleFields.add(fieldName);
+      else noAccessFields.add(field);
     }
     return accessibleFields;
   }
@@ -490,7 +579,7 @@ class FpFetcher {
       Map<String,Schema.SObjectField> fieldMap = Schema.SObjectType.User.fields.getMap();
       Set<String> accessibleFields = getAccessibleFields(remaining, fieldMap, GLOBAL_USER);
       if (accessibleFields.isEmpty()) return;
-      String query = 'SELECT ' + String.join(new List<String>(accessibleFields), ', ') + ' FROM User WHERE Id = :userId WITH SECURITY_ENFORCED LIMIT 1';
+      String query = 'SELECT ' + String.join(new List<String>(accessibleFields), ', ') + ' FROM User WHERE Id = :userId WITH USER_MODE LIMIT 1';
       List<User> users = Database.query(query);
       if (!users.isEmpty()) populateFieldValues(values, users[0], remaining, accessibleFields, GLOBAL_USER);
     } catch (Exception e) { /* skip */ }
@@ -498,13 +587,13 @@ class FpFetcher {
 
   void fetchProfileFields(Map<String,Object> values, Set<String> fields, Id userId) {
     try {
-      List<User> users = [SELECT ProfileId FROM User WHERE Id = :userId WITH SECURITY_ENFORCED LIMIT 1];
+      List<User> users = [SELECT ProfileId FROM User WHERE Id = :userId WITH USER_MODE LIMIT 1];
       if (users.isEmpty()) return;
       Id profileId = users[0].ProfileId;
       Map<String,Schema.SObjectField> fieldMap = Schema.SObjectType.Profile.fields.getMap();
       Set<String> accessibleFields = getAccessibleFields(fields, fieldMap, GLOBAL_PROFILE);
       if (accessibleFields.isEmpty()) return;
-      String query = 'SELECT ' + String.join(new List<String>(accessibleFields), ', ') + ' FROM Profile WHERE Id = :profileId WITH SECURITY_ENFORCED LIMIT 1';
+      String query = 'SELECT ' + String.join(new List<String>(accessibleFields), ', ') + ' FROM Profile WHERE Id = :profileId WITH USER_MODE LIMIT 1';
       List<Profile> profiles = Database.query(query);
       if (!profiles.isEmpty()) populateFieldValues(values, profiles[0], fields, accessibleFields, GLOBAL_PROFILE);
     } catch (Exception e) { /* skip */ }
@@ -515,7 +604,7 @@ class FpFetcher {
       Map<String,Schema.SObjectField> fieldMap = Schema.SObjectType.Organization.fields.getMap();
       Set<String> accessibleFields = getAccessibleFields(fields, fieldMap, GLOBAL_ORGANIZATION);
       if (accessibleFields.isEmpty()) return;
-      String query = 'SELECT ' + String.join(new List<String>(accessibleFields), ', ') + ' FROM Organization WITH SECURITY_ENFORCED LIMIT 1';
+      String query = 'SELECT ' + String.join(new List<String>(accessibleFields), ', ') + ' FROM Organization WITH USER_MODE LIMIT 1';
       List<Organization> orgs = Database.query(query);
       if (!orgs.isEmpty()) populateFieldValues(values, orgs[0], fields, accessibleFields, GLOBAL_ORGANIZATION);
     } catch (Exception e) { /* skip */ }
@@ -523,14 +612,14 @@ class FpFetcher {
 
   void fetchUserRoleFields(Map<String,Object> values, Set<String> fields, Id userId) {
     try {
-      List<User> users = [SELECT UserRoleId FROM User WHERE Id = :userId WITH SECURITY_ENFORCED LIMIT 1];
+      List<User> users = [SELECT UserRoleId FROM User WHERE Id = :userId WITH USER_MODE LIMIT 1];
       if (users.isEmpty()) return;
       Id roleId = users[0].UserRoleId;
       if (roleId == null) { for (String field : fields) values.put(field, null); return; }
       Map<String,Schema.SObjectField> fieldMap = Schema.SObjectType.UserRole.fields.getMap();
       Set<String> accessibleFields = getAccessibleFields(fields, fieldMap, GLOBAL_USERROLE);
       if (accessibleFields.isEmpty()) return;
-      String query = 'SELECT ' + String.join(new List<String>(accessibleFields), ', ') + ' FROM UserRole WHERE Id = :roleId WITH SECURITY_ENFORCED LIMIT 1';
+      String query = 'SELECT ' + String.join(new List<String>(accessibleFields), ', ') + ' FROM UserRole WHERE Id = :roleId WITH USER_MODE LIMIT 1';
       List<UserRole> roles = Database.query(query);
       if (!roles.isEmpty()) populateFieldValues(values, roles[0], fields, accessibleFields, GLOBAL_USERROLE);
     } catch (Exception e) { /* skip */ }
@@ -552,10 +641,11 @@ class FpFetcher {
         Schema.SObjectType mdtType = Schema.getGlobalDescribe().get(typeName);
         if (mdtType == null) continue;
         Schema.DescribeSObjectResult mdtDescribe = mdtType.getDescribe();
-        if (!mdtDescribe.isAccessible()) continue;
+        if (!mdtDescribe.isAccessible()) { noAccessFields.add(fieldRef); continue; }
         String leafField = fieldParts[fieldParts.size() - 1];
         Schema.SObjectField sField = mdtDescribe.fields.getMap().get(leafField);
-        if (sField == null || !sField.getDescribe().isAccessible()) continue;
+        if (sField == null) continue;
+        if (!sField.getDescribe().isAccessible()) { noAccessFields.add(fieldRef); continue; }
         fieldTypes.put(fieldRef, String.valueOf(sField.getDescribe().getType()));
         String soql = 'SELECT ' + fieldPath + ' FROM ' + typeName
           + ' WHERE DeveloperName = \\'' + String.escapeSingleQuotes(recordName) + '\\' LIMIT 1';
@@ -580,10 +670,12 @@ class FpFetcher {
         Schema.SObjectType csType = Schema.getGlobalDescribe().get(settingName);
         if (csType == null) continue;
         Schema.DescribeSObjectResult csDescribe = csType.getDescribe();
-        if (!csDescribe.isCustomSetting() || !csDescribe.isAccessible()) continue;
+        if (!csDescribe.isCustomSetting()) continue;
+        if (!csDescribe.isAccessible()) { noAccessFields.add(fieldRef); continue; }
         String leafField = fieldParts[fieldParts.size() - 1];
         Schema.SObjectField sField = csDescribe.fields.getMap().get(leafField);
-        if (sField == null || !sField.getDescribe().isAccessible()) continue;
+        if (sField == null) continue;
+        if (!sField.getDescribe().isAccessible()) { noAccessFields.add(fieldRef); continue; }
         fieldTypes.put(fieldRef, String.valueOf(sField.getDescribe().getType()));
         Id userId = UserInfo.getUserId();
         Id profileId = UserInfo.getProfileId();
@@ -601,14 +693,6 @@ class FpFetcher {
     }
   }
 
-  String convertToSoqlPath(String fieldPath) {
-    if (!fieldPath.contains(':')) return fieldPath;
-    Integer colonIndex = fieldPath.indexOf(':');
-    Integer nextDotIndex = fieldPath.indexOf('.', colonIndex);
-    if (nextDotIndex == -1) return fieldPath.substring(0, colonIndex);
-    return fieldPath.substring(0, colonIndex) + fieldPath.substring(nextDotIndex);
-  }
-
   Object getFieldValue(SObject record, String fieldPath) {
     String normalizedPath = convertToSoqlPath(fieldPath);
     if (!normalizedPath.contains(FIELD_SEPARATOR)) return record.get(normalizedPath);
@@ -617,7 +701,6 @@ class FpFetcher {
     for (Integer i = 0; i < parts.size() - 1; i++) { current = current.getSObject(parts[i]); if (current == null) return null; }
     return current.get(parts[parts.size() - 1]);
   }
-}
 `;
 
 // The controller's evaluation logic (evaluateFormula + helpers), ported VERBATIM
@@ -669,6 +752,9 @@ class FpEval {
       }
       return 'Unable to evaluate';
     } catch (Exception e) {
+      // Formula.builder caps formulas at 3,900 characters (like formula fields);
+      // say so rather than a generic failure.
+      if (e.getMessage() != null && e.getMessage().contains('Formula is too long')) return 'Formula too long to evaluate';
       return 'Unable to evaluate';
     }
   }
@@ -774,6 +860,17 @@ class FpEval {
 }
 `;
 
+// executeAnonymous rejects code over ~32,000 characters ("Script too large"),
+// and the formula itself is inlined into that code. So every byte of our Apex
+// is a byte a long formula can't use: strip comments, blank lines and
+// indentation (safe in Apex — no string literal spans lines), and give the
+// evaluate step only the FpFetcher methods FpEval actually calls.
+function minifyApex(code) {
+  return code.split("\n").map(line => line.trim()).filter(line => line && !line.startsWith("//")).join("\n") + "\n";
+}
+const APEX_PARSE_CODE = minifyApex(APEX_FETCHER_HEAD + APEX_FETCHER_CORE + APEX_FETCHER_DATA + "}\n");
+const APEX_EVAL_CODE = minifyApex(APEX_FETCHER_HEAD + APEX_FETCHER_CORE + "}\n" + APEX_EVALUATOR);
+
 // Escapes a JS string for embedding as an Apex string literal via apexStr, then
 // wraps the whole anonymous block. Both blocks surface their output by throwing
 // an exception whose message is RESULT_SENTINEL + <payload>, which
@@ -783,7 +880,7 @@ class FpEval {
 // five parameters as Apex literals and throws the formatted result string.
 function buildEvaluateApex({expression, objectApiName, recordId, blankFieldHandling, fieldDataType}) {
   const recordIdApex = recordId ? apexStr(recordId) : "null";
-  return APEX_FETCHER + APEX_EVALUATOR + `
+  return APEX_EVAL_CODE + `
 String fpOut = new FpEval().evaluateFormula(${apexStr(expression)}, ${apexStr(objectApiName)}, ${recordIdApex}, ${apexStr(blankFieldHandling || "")}, ${apexStr(fieldDataType || "")});
 FpResultException fpEx = new FpResultException(); fpEx.setMessage(${apexStr(RESULT_SENTINEL)} + fpOut); throw fpEx;
 `;
@@ -794,11 +891,11 @@ FpResultException fpEx = new FpResultException(); fpEx.setMessage(${apexStr(RESU
 // parseFormulaText does). Thrown as RESULT_SENTINEL + JSON.
 function buildParseApex({formula, objectApiName, recordId}) {
   const recordIdApex = recordId ? apexStr(recordId) : "null";
-  return APEX_FETCHER + `
+  return APEX_PARSE_CODE + `
 FpFetchResult fpRes = new FpFetcher().fetchFieldData(${apexStr(formula)}, ${apexStr(objectApiName)}, ${recordIdApex});
 Map<String,Object> fpClientValues = new Map<String,Object>();
 for (String k : fpRes.fieldValues.keySet()) { Object v = fpRes.fieldValues.get(k); fpClientValues.put(k, v == null ? '${NULL_MARKER}' : v); }
-Map<String,Object> fpPayload = new Map<String,Object>{ 'fieldValues' => fpClientValues, 'fieldTypes' => fpRes.fieldTypes };
+Map<String,Object> fpPayload = new Map<String,Object>{ 'fieldValues' => fpClientValues, 'fieldTypes' => fpRes.fieldTypes, 'noAccessFields' => fpRes.noAccessFields };
 FpResultException fpEx = new FpResultException(); fpEx.setMessage(${apexStr(RESULT_SENTINEL)} + JSON.serialize(fpPayload)); throw fpEx;
 `;
 }
@@ -824,7 +921,10 @@ async function runAnonymousApex(apexBody) {
     console.error("Formula Prettifier: Apex did not compile", {
       compileProblem: res.compileProblem, line: res.line, column: res.column, apexBody
     });
-    throw new Error("Apex compile error: " + (res.compileProblem || "unknown"));
+    const err = new Error("Apex compile error: " + (res.compileProblem || "unknown"));
+    // executeAnonymous's size limit — the formula is inlined, so it's too long.
+    err.tooLong = String(res.compileProblem || "").startsWith("Script too large");
+    throw err;
   }
   const msg = res.exceptionMessage || "";
   const idx = msg.indexOf(RESULT_SENTINEL);
@@ -844,7 +944,8 @@ async function runAnonymousApex(apexBody) {
 
 /**
  * Phase 1: fetch the formula's field values + types (once per formula).
- * Returns {fieldValues, fieldTypes} with nulls restored from the __NULL__ marker.
+ * Returns {fieldValues, fieldTypes, noAccessFields} with nulls restored from the
+ * __NULL__ marker. noAccessFields lists references the user can't read.
  */
 export async function fetchFieldData(formula, objectApiName, recordId) {
   const payload = await runAnonymousApex(buildParseApex({formula, objectApiName, recordId}));
@@ -854,7 +955,7 @@ export async function fetchFieldData(formula, objectApiName, recordId) {
   for (const key of Object.keys(raw)) {
     fieldValues[key] = raw[key] === NULL_MARKER ? null : raw[key];
   }
-  return {fieldValues, fieldTypes: data.fieldTypes || {}};
+  return {fieldValues, fieldTypes: data.fieldTypes || {}, noAccessFields: data.noAccessFields || []};
 }
 
 /**

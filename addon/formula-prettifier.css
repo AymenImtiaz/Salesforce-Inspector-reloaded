@@ -1037,6 +1037,12 @@ lightning-combobox {
   border: 1px solid rgba(255, 255, 255, 0.2);
   text-shadow: 0 0 10px rgba(255, 255, 255, 0.5), 0 0 20px rgba(255, 255, 255, 0.3);
 }
+/* Function results reuse the Result badge's renderers, whose purple text is meant
+   for a light background — inside the purple tooltip they must be white instead. */
+.formula-tooltip .result-value,
+.formula-tooltip .result-hyperlink {
+  color: inherit;
+}
 .formula-tooltip-above {
   transform: translateY(-100%);
   margin-top: -8px;

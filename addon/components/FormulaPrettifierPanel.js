@@ -16,7 +16,7 @@
  * inline on the Inspect page (same React tree), so there is no iframe.
  */
 import {prettify, FORMULA_FUNCTIONS, extractFunctionExpression} from "../formula-prettifier-core.js";
-import {fetchFieldData, evaluateExpression, replaceFieldsWithValues, isResultHyperlink, isResultImage, parseHyperlink, imageEncodingToHtml, canRunApex, UNABLE_TO_EVALUATE} from "../formula-prettifier-eval.js";
+import {fetchFieldData, evaluateExpression, replaceFieldsWithValues, isResultHyperlink, isResultImage, parseHyperlink, imageEncodingToHtml, canRunApex, UNABLE_TO_EVALUATE, NO_ACCESS, NO_ACCESS_RESULT, TOO_LONG_TO_EVALUATE} from "../formula-prettifier-eval.js";
 
 const h = React.createElement;
 
@@ -235,6 +235,7 @@ export default class FormulaPrettifierPanel extends React.Component {
       isEvaluating: false,
       formulaResult: "",
       fieldValues: null,
+      noAccessFields: null,
       fieldTypes: null,
       // hover
       tooltip: null, // {content, x, y, evaluating, tokenId}
@@ -284,7 +285,7 @@ export default class FormulaPrettifierPanel extends React.Component {
     const current = () => this._mounted && this._evalRun === run;
     const setIfCurrent = (patch) => { if (current()) this.setState(patch); };
 
-    setIfCurrent({formulaResult: "", fieldValues: null, fieldTypes: null});
+    setIfCurrent({formulaResult: "", fieldValues: null, fieldTypes: null, noAccessFields: null});
     if (this.state.apexAllowed === null) {
       const allowed = await canRunApex();
       setIfCurrent({apexAllowed: allowed});
@@ -298,7 +299,7 @@ export default class FormulaPrettifierPanel extends React.Component {
     // phase-2 result evaluation — so fields become hoverable right away.
     this.fieldDataPromise = fetchFieldData(rawFormula, this.props.objectApiName, this.props.recordId)
       .then(data => {
-        setIfCurrent({fieldValues: data.fieldValues, fieldTypes: data.fieldTypes});
+        setIfCurrent({fieldValues: data.fieldValues, fieldTypes: data.fieldTypes, noAccessFields: new Set(data.noAccessFields)});
         return data;
       });
     try {
@@ -311,10 +312,10 @@ export default class FormulaPrettifierPanel extends React.Component {
         blankFieldHandling: "BlankAsZero",
         fieldDataType: this.props.fieldDataType || ""
       });
-      setIfCurrent({formulaResult: result});
+      setIfCurrent({formulaResult: this.explainFailure(result, rawFormula, data.noAccessFields)});
     } catch (e) {
       console.error("Formula Prettifier: evaluation failed", e);
-      setIfCurrent({formulaResult: UNABLE_TO_EVALUATE});
+      setIfCurrent({formulaResult: e && e.tooLong ? TOO_LONG_TO_EVALUATE : UNABLE_TO_EVALUATE});
     } finally {
       setIfCurrent({isEvaluating: false});
     }
@@ -468,10 +469,32 @@ export default class FormulaPrettifierPanel extends React.Component {
       tokenId
     }});
   }
+  // If the expression uses a field the user can't read, any result is unreliable:
+  // the hidden field evaluates as blank, so a value would look confidently wrong and
+  // "Unable to evaluate" would read like a broken formula. Report the permission gap.
+  // Comments and string literals are stripped first, as extractFieldReferences does.
+  explainFailure(result, expressionText, noAccessFields) {
+    if (!noAccessFields || result === TOO_LONG_TO_EVALUATE) return result;
+    const code = String(expressionText || "")
+      .replace(/\/\*[\s\S]*?\*\//g, " ")
+      .replace(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'/g, "\"\"");
+    for (const field of noAccessFields) {
+      const escaped = field.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      if (new RegExp("(?<![A-Za-z0-9_.:])" + escaped + "(?![A-Za-z0-9_.])").test(code)) return NO_ACCESS_RESULT;
+    }
+    return result;
+  }
+  isNoAccessField(fieldText) {
+    return !!this.state.noAccessFields && this.state.noAccessFields.has(fieldText);
+  }
   onFieldHover(event, fieldText) {
     if (!this.canEvaluate) return;
     const anchor = event.target;
     const tokenId = "field-" + fieldText;
+    if (this.isNoAccessField(fieldText)) {
+      this.showTooltip(anchor, NO_ACCESS, tokenId, false);
+      return;
+    }
     // Values already loaded → show the value immediately.
     if (this.hasFieldValue(fieldText)) {
       const value = this.state.fieldValues[fieldText];
@@ -485,9 +508,13 @@ export default class FormulaPrettifierPanel extends React.Component {
       this.showTooltip(anchor, "", tokenId, true);
       this.fieldDataPromise.then(() => {
         if (!this.state.tooltip || this.state.tooltip.tokenId !== tokenId) return;
+        if (this.isNoAccessField(fieldText)) { this.showTooltip(anchor, NO_ACCESS, tokenId, false); return; }
         if (!this.hasFieldValue(fieldText)) { this.hideTooltip(); return; }
         const value = this.state.fieldValues[fieldText];
         this.showTooltip(anchor, value === null ? "null" : String(value), tokenId, false);
+      }, () => {
+        // Phase 1 failed — drop the sparkle instead of leaving it spinning forever.
+        if (this.state.tooltip && this.state.tooltip.tokenId === tokenId) this.hideTooltip();
       });
     }
   }
@@ -513,11 +540,12 @@ export default class FormulaPrettifierPanel extends React.Component {
       if (this.state.tooltip && this.state.tooltip.tokenId === tokenId) {
         // Render HYPERLINK/IMAGE results as real elements (same as the Result
         // badge), not the raw HTML string formatEncodedFormulaResult returns.
-        this.showTooltip(anchor, this.renderResultValue(result), tokenId, false);
+        const shown = this.explainFailure(result, subExpression, this.state.noAccessFields);
+        this.showTooltip(anchor, this.renderResultValue(shown), tokenId, false);
       }
-    } catch {
+    } catch (e) {
       if (this.state.tooltip && this.state.tooltip.tokenId === tokenId) {
-        this.showTooltip(anchor, UNABLE_TO_EVALUATE, tokenId, false);
+        this.showTooltip(anchor, e && e.tooLong ? TOO_LONG_TO_EVALUATE : UNABLE_TO_EVALUATE, tokenId, false);
       }
     }
   }
