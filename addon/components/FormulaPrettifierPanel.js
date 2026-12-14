@@ -241,7 +241,8 @@ export default class FormulaPrettifierPanel extends React.Component {
       tooltip: null, // {content, x, y, evaluating, tokenId}
       hoveredBracketPairId: null,
       // header actions
-      copiedTooltipVisible: false
+      copiedTooltipVisible: false,
+      setupLink: null // Lightning Setup URL of the field, if the host supplies one
     };
     this._copiedTimer = null;
     // Monotonic token so overlapping evaluations (e.g. Refresh/Apply clicked
@@ -260,6 +261,11 @@ export default class FormulaPrettifierPanel extends React.Component {
     this._mounted = true;
     this.prettifyAndEvaluate(this.state.rawFormula);
     canRunApex().then(allowed => { if (this._mounted) this.setState({apexAllowed: allowed}); });
+    if (this.props.loadSetupLink) {
+      this.props.loadSetupLink()
+        .then(setupLink => { if (this._mounted && setupLink) this.setState({setupLink}); })
+        .catch(e => console.error("Formula Prettifier: could not load the field setup link", e));
+    }
   }
 
   // --- prettify + evaluate ----------------------------------------------------
@@ -679,9 +685,10 @@ export default class FormulaPrettifierPanel extends React.Component {
     );
   }
 
-  // Header toolbar: Copy (+ "Copied!" flash), Refresh, and the Edit/Apply pencil.
+  // Header toolbar: Copy (+ "Copied!" flash), Refresh, the Edit/Apply pencil and,
+  // when the host supplies a link, a gear that opens the field in Setup.
   renderHeaderActions() {
-    const {editing, copiedTooltipVisible} = this.state;
+    const {editing, copiedTooltipVisible, setupLink} = this.state;
     const hasFormula = this.state.lines.length > 0 || !!this.state.rawFormula;
     return h("div", {className: "header-actions"},
       this.renderResultBadge(),
@@ -709,7 +716,17 @@ export default class FormulaPrettifierPanel extends React.Component {
         className: "fp-edit-button slds-button slds-button_icon slds-button_icon-border-filled" + (editing ? " fp-edit-button_active" : ""),
         title: editing ? "Apply — re-evaluate (does not save to the field)" : "Try edits — evaluate a modified formula (does not save to the field)",
         onClick: () => (editing ? this.applyEdit() : this.enterEdit())
-      }, icon(editing ? "check" : "edit"))
+      }, icon(editing ? "check" : "edit")),
+      // Field in Setup (new tab). Shown once the link has loaded; the inspector
+      // looks it up with the same Tooling query as its field "Field setup" action.
+      setupLink ? h("a", {
+        className: "setup-button slds-button slds-button_icon slds-button_icon-border-filled",
+        href: setupLink,
+        target: "_blank",
+        rel: "noopener noreferrer",
+        title: "Open this field in Setup",
+        "aria-label": "Open this field in Setup"
+      }, icon("settings")) : null
     );
   }
 

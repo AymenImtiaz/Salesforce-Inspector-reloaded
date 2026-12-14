@@ -1412,16 +1412,18 @@ lightning-combobox {
   flex: 1 1 auto;
   justify-content: flex-end;
 }
-/* Toolbar icon buttons (copy / refresh / edit) share one recessed look. */
+/* Toolbar icon buttons (copy / refresh / edit / setup) share one recessed look. */
 .fp-panel .copy-button,
 .fp-panel .refresh-button,
-.fp-panel .fp-edit-button {
+.fp-panel .fp-edit-button,
+.fp-panel .setup-button {
   color: var(--primary-color);
   --slds-c-icon-color-foreground: var(--primary-color);
 }
 .fp-panel .copy-button:hover:not([disabled]),
 .fp-panel .refresh-button:hover:not([disabled]),
-.fp-panel .fp-edit-button:hover:not([disabled]) {
+.fp-panel .fp-edit-button:hover:not([disabled]),
+.fp-panel .setup-button:hover {
   color: var(--primary-hover);
   background-color: rgba(102, 51, 153, 0.08);
 }

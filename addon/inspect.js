@@ -1700,7 +1700,12 @@ function PrettifierModalWrapper({model}) {
     objectApiName: model.objectName(),
     recordId: model.recordId,
     fieldDataType: fieldRow.fieldDescribe?.type || "",
-    sfHost: model.sfHost
+    sfHost: model.sfHost,
+    // Reuse the links if the row's field-actions menu already loaded them.
+    loadSetupLink: () => (fieldRow.fieldSetupLinks
+      ? Promise.resolve(fieldRow.fieldSetupLinks)
+      : getFieldSetupLinks(model.sfHost, model.objectName(), fieldRow.fieldName, model.objectData?.customSetting)
+    ).then(links => links?.lightningSetupLink)
   })
   );
 }

@@ -161,6 +161,21 @@ test.describe("Formula Prettifier", () => {
     await expect(page.locator(".fp-panel")).not.toBeVisible();
   });
 
+  test("Setup button opens the field in Setup in a new tab", async ({page, extensionId}) => {
+    // Answer the FieldDefinition DurableId lookup that getFieldSetupLinks makes.
+    await page.route(/tooling\/query\/\?q=select(%20|\+)DurableId(%20|\+)from(%20|\+)FieldDefinition/i, route =>
+      route.fulfill({status: 200, contentType: "application/json", body: JSON.stringify({totalSize: 1, done: true, records: [{DurableId: "Account.00N000000000001"}]})})
+    );
+    await initInspectPage(page, extensionId);
+    await openPrettifierModal(page);
+
+    const setupLink = page.locator(".fp-panel .setup-button");
+    await expect(setupLink).toBeVisible();
+    await expect(setupLink).toHaveAttribute("href", `https://${mockHost}/lightning/setup/ObjectManager/Account/FieldsAndRelationships/00N000000000001/view`);
+    await expect(setupLink).toHaveAttribute("target", "_blank");
+    await expect(setupLink).toHaveAttribute("rel", "noopener noreferrer");
+  });
+
   test("CASE branches are laid out one per line (not collapsed)", async ({page, extensionId}) => {
     await initInspectPage(page, extensionId);
     // Case_Formula__c = CASE(Type, "Customer - Direct", 3, ...) with no nested
