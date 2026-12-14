@@ -1,13 +1,10 @@
-/* Formula Prettifier — visual identity ported faithfully from the AppExchange LWC (formulaPrettifier.css). :host→:root for the extension page context. */
-
-/* The page inside the iframe IS the app's window body — keep it white like the
-   app (the app's .floating-window is white), overriding any SLDS/page default. */
-html, body.fp-embedded {
-  background: #ffffff;
-}
-body.fp-embedded {
-  margin: 0;
-}
+/* Formula Prettifier (Show All Data → field actions → Prettify formula).
+   Layout, buttons, modal and tooltips use SLDS classes; this file only adds what
+   SLDS has no equivalent for: the syntax-highlighting theme (token and bracket
+   colors), the code-editor layout (line gutter, indent guides, collapsing), the
+   hover-evaluation tooltip, and small adjustments to fit the panel in the SLDS
+   modal. Every selector is scoped to Prettifier classes, so nothing here
+   restyles the rest of the Inspect page. */
 
 /* ========================================
    Theme Colors
@@ -21,9 +18,7 @@ body.fp-embedded {
   --border-radius: 4px;
   --spacing-small: 0.5rem;
   --spacing-medium: 1rem;
-  --disabled-color: #c9c9c9;
   --text-muted: #999;
-  --shadow-purple: rebeccapurple;
   /* Monospace stack — kept identical to the original AppExchange app. */
   --fp-mono: 'Courier New', Consolas, Monaco, monospace;
 }
@@ -56,162 +51,6 @@ body.fp-embedded {
   -webkit-user-select: none;
   -moz-user-select: none;
   cursor: default;
-}
-
-/* ========================================
-   Floating Action Button (FAB)
-   ======================================== */
-.fab-container {
-  position: fixed;
-  bottom: 20px;
-  right: 20px;
-  z-index: 9999;
-}
-
-.fab-button {
-  width: 60px;
-  height: 60px;
-  border-radius: 50%;
-  background: transparent;
-  border: 2px solid rgba(102, 51, 153, 0.2);
-  box-shadow: 0 2px 8px rgba(102, 51, 153, 0.15),
-              0 1px 4px rgba(0, 0, 0, 0.1);
-  cursor: pointer;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  transition: all 0.3s ease;
-  position: relative;
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
-}
-
-.fab-button:hover {
-  transform: scale(1.1);
-  border-color: rgba(102, 51, 153, 0.5);
-  box-shadow: 0 4px 12px rgba(102, 51, 153, 0.3),
-              0 2px 6px rgba(0, 0, 0, 0.15);
-}
-
-.fab-button:active {
-  transform: scale(0.95);
-}
-
-.fab-icon,
-.fab-icon svg {
-  color: rebeccapurple;
-  fill: rebeccapurple;
-}
-
-/* ========================================
-   Floating Window
-   ======================================== */
-.floating-window {
-  position: fixed;
-  background: white;
-  border-radius: 8px;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.3),
-              0 4px 12px rgba(102, 51, 153, 0.2);
-  display: flex;
-  flex-direction: column;
-  z-index: 9998;
-  overflow: hidden;
-  transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
-  min-width: max(660px, 50vw);
-}
-
-.window-header {
-  background: linear-gradient(to bottom, #ffffff 0%, #f8f8f8 100%);
-  color: #3c3c3c;
-  padding: 12px 16px;
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  cursor: move;
-  user-select: none;
-  border-bottom: 1px solid #e0e0e0;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
-}
-
-.window-title {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-weight: 400;
-  font-size: 18px;
-  color: #080707;
-}
-
-.window-icon,
-.window-icon svg {
-  color: rebeccapurple;
-  fill: rebeccapurple;
-}
-
-.window-controls {
-  display: flex;
-  gap: 8px;
-}
-
-.window-control-btn {
-  width: 28px;
-  height: 28px;
-  border: none;
-  background: transparent;
-  color: rebeccapurple;
-  border-radius: 4px;
-  cursor: pointer;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 18px;
-  line-height: 1;
-  transition: all 0.2s ease;
-}
-
-.window-control-btn:hover {
-  background: rgba(102, 51, 153, 0.1);
-  transform: scale(1.1);
-}
-
-.window-control-btn:active {
-  transform: scale(0.95);
-}
-
-.close-btn:hover {
-  background: rebeccapurple;
-  color: white;
-}
-
-.minimize-btn span {
-  margin-bottom: 5px;
-}
-
-.window-body {
-  flex: 1;
-  overflow-y: auto;
-  overflow-x: hidden;
-}
-
-.resize-handle {
-  position: absolute;
-  bottom: 0;
-  right: 0;
-  width: 20px;
-  height: 20px;
-  cursor: nwse-resize;
-}
-
-.resize-handle::after {
-  content: '';
-  position: absolute;
-  bottom: 2px;
-  right: 2px;
-  width: 0;
-  height: 0;
-  border-style: solid;
-  border-width: 0 0 12px 12px;
-  border-color: transparent transparent rgba(102, 51, 153, 0.3) transparent;
 }
 
 /* ========================================
@@ -308,12 +147,6 @@ body.fp-embedded {
   fill: var(--primary-color);
 }
 
-.result-help-icon {
-  margin-left: 0px;
-  position: relative;
-  top: -2px;
-}
-
 .result-loading {
   color: #706e6b;
   font-style: italic;
@@ -362,10 +195,6 @@ body.fp-embedded {
 .setup-button:hover:not([disabled]) {
   color: var(--primary-hover);
 }
-.setup-button[disabled] {
-  color: var(--disabled-color);
-}
-
 .copied-tooltip {
   position: absolute;
   bottom: 100%;
@@ -564,7 +393,6 @@ body.fp-embedded {
   pointer-events: auto;
 }
 
-
 .token-number {
   color: var(--token-number);
   font-weight: bold;
@@ -658,343 +486,10 @@ body.fp-embedded {
   filter: brightness(1.0) saturate(2.3) contrast(1.4);
 }
 
-/* ========================================
-   Collapsible Toggle
-   ======================================== */
-.collapse-toggle {
-  cursor: pointer;
-  user-select: none;
-  color: var(--primary-color);
-  font-weight: bold;
-  padding: 2px;
-  margin-right: 4px;
-  display: inline-block;
-  transition: background 0.2s;
-  font-size: 12px;
-}
-
-.collapse-toggle:hover {
-  background: #f3e8ff;
-  border-radius: 3px;
-}
-
 .collapsed-preview {
   color: var(--text-muted);
   font-style: italic;
   margin-left: 4px;
-}
-
-/* ========================================
-   Custom Components
-   ======================================== */
-/* Prettify Button Wrapper */
-.prettify-button-wrapper {
-  position: relative;
-  display: inline-block;
-  border-radius: 50px;
-  transition: transform 0.3s ease;
-  margin-top: 4px;
-}
-
-.prettify-button-wrapper:hover {
-  transform: translateY(-2px);
-}
-
-.custom-brand-button {
-  --slds-c-button-brand-color-background: var(--primary-color);
-  --slds-c-button-brand-color-background-hover: var(--primary-color);
-  --slds-c-button-brand-color-background-active: var(--primary-color);
-  --slds-c-button-radius-border: 50px;
-  --slds-c-button-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.2), inset 0 -1px 0 rgba(0, 0, 0, 0.1);
-  --slds-c-button-brand-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.2), inset 0 -1px 0 rgba(0, 0, 0, 0.1);
-  --slds-c-button-brand-shadow-focus: inset 0 1px 0 rgba(255, 255, 255, 0.2), inset 0 -1px 0 rgba(0, 0, 0, 0.1);
-  --slds-c-button-color-border: transparent;
-  --slds-c-button-color-border-hover: transparent;
-  --slds-c-button-color-border-focus: transparent;
-  --slds-c-button-brand-color-border: transparent;
-  --slds-c-button-brand-color-border-hover: transparent;
-  --slds-c-button-brand-color-border-active: transparent;
-  --slds-c-button-brand-color-border-focus: transparent;
-  border: none !important;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.2), inset 0 -1px 0 rgba(0, 0, 0, 0.1) !important;
-}
-
-.custom-brand-button::after,
-.custom-brand-button::before {
-  display: none !important;
-}
-
-.custom-brand-button:focus,
-.custom-brand-button:focus-visible,
-.custom-brand-button:active {
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.2), inset 0 -1px 0 rgba(0, 0, 0, 0.1) !important;
-  outline: none !important;
-  border: none !important;
-}
-
-.custom-brand-button:hover {
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.2), inset 0 -1px 0 rgba(0, 0, 0, 0.1) !important;
-  border: none !important;
-}
-
-.button-shine {
-  position: absolute;
-  top: 0;
-  left: -100%;
-  width: 100%;
-  height: 100%;
-  background: linear-gradient(
-    90deg,
-    transparent,
-    rgba(255, 255, 255, 0.3),
-    transparent
-  );
-  transition: left 0.5s ease;
-  pointer-events: none;
-  border-radius: 50px;
-  overflow: hidden;
-}
-
-.prettify-button-wrapper:hover .button-shine {
-  left: 100%;
-}
-
-@keyframes buttonPulse {
-  0%, 100% {
-    opacity: 1;
-    box-shadow: 0 0 0 rgba(148, 90, 209, 0);
-  }
-  50% {
-    opacity: 0.95;
-    box-shadow: 0 0 15px rgba(148, 90, 209, 0.3);
-  }
-}
-
-/* ========================================
-   Toggle Buttons
-   ======================================== */
-.toggle-container {
-  position: relative;
-  display: inline-flex;
-  background: var(--background-light);
-  border-radius: 50px;
-  padding: 4px;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1);
-}
-
-.toggle-slider {
-  position: absolute;
-  top: 4px;
-  left: 4px;
-  height: calc(100% - 8px);
-  background: var(--primary-color);
-  border-radius: 50px;
-  transition: all 0.3s ease;
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.2),
-    inset 0 -1px 0 rgba(0, 0, 0, 0.1);
-  z-index: 0;
-}
-
-.toggle-slider::after {
-  content: '';
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  height: 50%;
-  background: linear-gradient(to bottom, rgba(255, 255, 255, 0.15), transparent);
-  border-radius: 50px 50px 0 0;
-  pointer-events: none;
-}
-
-.toggle-container[data-mode="select"] .toggle-slider {
-  width: var(--select-width, calc(50% - 4px));
-  transform: translateX(0);
-}
-
-.toggle-container[data-mode="paste"] .toggle-slider {
-  width: var(--paste-width, calc(50% - 4px));
-  transform: translateX(var(--select-width, 50%));
-}
-
-.toggle-button {
-  position: relative;
-  z-index: 1;
-  padding: 10px 24px;
-  border: none;
-  border-radius: 50px;
-  font-size: 14px;
-  font-weight: 500;
-  cursor: pointer;
-  transition: color 0.3s ease;
-  background: transparent;
-  color: var(--primary-color);
-  white-space: nowrap;
-}
-
-.toggle-button.active {
-  color: white;
-}
-
-.toggle-button:focus {
-  outline: none;
-}
-
-/* ========================================
-   Card and Icons
-   ======================================== */
-lightning-card {
-  --slds-c-icon-color-foreground-default: var(--primary-color);
-}
-
-:root lightning-card ::slotted(lightning-icon) {
-  --sds-c-icon-color-foreground: var(--primary-color);
-}
-
-/* ========================================
-   Searchable type-ahead picker (Object / Field)
-   ======================================== */
-.fp-typeahead {
-  position: relative;
-}
-
-.fp-typeahead-input {
-  width: 100%;
-}
-
-.fp-typeahead-list {
-  position: absolute;
-  top: 100%;
-  left: 0;
-  right: 0;
-  z-index: 100;
-  margin: 2px 0 0;
-  padding: 4px 0;
-  list-style: none;
-  background: var(--background-white);
-  border: 1px solid var(--border-color);
-  border-radius: var(--border-radius);
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15),
-              0 2px 6px rgba(102, 51, 153, 0.1);
-  max-height: 280px;
-  overflow-y: auto;
-}
-
-.fp-typeahead-item {
-  padding: 8px 12px;
-  cursor: pointer;
-  font-size: 13px;
-  color: #080707;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.fp-typeahead-item:hover,
-.fp-typeahead-item.fp-active {
-  background: rgba(102, 51, 153, 0.1);
-  color: var(--primary-color);
-}
-
-.fp-typeahead-empty {
-  padding: 8px 12px;
-  font-size: 13px;
-  color: var(--text-muted);
-  font-style: italic;
-}
-
-/* ========================================
-   Field Controls
-   ======================================== */
-/* Override helptext icon colors to match theme */
-:root lightning-helptext {
-  --slds-c-icon-color-foreground: var(--primary-color) !important;
-  --slds-c-icon-color-foreground-default: var(--primary-color) !important;
-}
-
-lightning-combobox {
-  --slds-c-icon-color-foreground: var(--primary-color);
-  --slds-c-icon-color-foreground-default: var(--primary-color);
-}
-
-/* Field-level help icon shown next to combobox labels. */
-.fp-help-icon {
-  display: inline-flex;
-  vertical-align: middle;
-  margin-left: 4px;
-  color: var(--primary-color);
-  cursor: help;
-  position: relative;
-  outline: none;
-}
-.fp-help-icon .slds-icon {
-  fill: var(--primary-color);
-  width: 0.85rem;
-  height: 0.85rem;
-}
-
-/* Styled tooltip popover shown on hover (matches the app's lightning-helptext).
-   Positioned via JS (position:fixed viewport coords, intelligent flip) so it is
-   never clipped by the window/output overflow or the header bar. The arrow is a
-   custom pseudo-element placed at --fp-arrow-left (the exact icon offset) so it
-   always points right at the icon, even after horizontal clamping. */
-.fp-help-popover {
-  position: fixed;
-  /* Force our fixed width — .slds-popover_tooltip sets width:auto, which would
-     otherwise make the box narrower than the 260px our JS positions against. */
-  width: 260px !important;
-  max-width: 260px !important;
-  min-width: 260px !important;
-  margin: 0 !important; /* .slds-popover adds margin-block-end; drop it */
-  z-index: 100000;
-  white-space: normal;
-  text-align: left;
-  font-weight: 400;
-  line-height: 1.4;
-  cursor: default;
-  /* Inverse (dark) background, matching SLDS tooltip. */
-  --fp-tt-bg: var(--slds-c-tooltip-color-background, var(--slds-g-color-surface-inverse-1, #032d60));
-  overflow: visible;
-}
-.fp-help-popover .slds-popover__body {
-  padding: 8px 10px;
-  font-size: 12px;
-}
-/* Custom arrow — a real span whose `left` is set inline (React 15 drops CSS
-   custom properties, so a --var wouldn't work). Points right at the icon. */
-.fp-help-arrow {
-  position: absolute;
-  transform: translateX(-50%);
-  width: 0;
-  height: 0;
-  border-left: 8px solid transparent;
-  border-right: 8px solid transparent;
-}
-/* Tooltip is above the icon → arrow points down from the tooltip's bottom. */
-.fp-help-popover.fp-arrow-below .fp-help-arrow {
-  top: 100%;
-  border-top: 8px solid var(--fp-tt-bg);
-}
-/* Tooltip is below the icon → arrow points up from the tooltip's top. */
-.fp-help-popover.fp-arrow-above .fp-help-arrow {
-  bottom: 100%;
-  border-bottom: 8px solid var(--fp-tt-bg);
-}
-
-.field-with-button {
-  display: flex;
-  align-items: flex-end;
-  gap: 8px;
-}
-
-.field-combobox-wrapper {
-  flex: 1;
-  min-width: 0;
-}
-
-.field-combobox {
-  width: 100%;
 }
 
 .setup-button {
@@ -1005,12 +500,6 @@ lightning-combobox {
 
 .setup-button:hover:not([disabled]) {
   --slds-c-icon-color-foreground: var(--primary-hover);
-}
-
-.setup-button[disabled] {
-  --slds-c-icon-color-foreground: var(--disabled-color);
-  opacity: 0.5;
-  cursor: not-allowed;
 }
 
 /* ========================================
@@ -1076,12 +565,6 @@ lightning-combobox {
 }
 .fp-evaluable:hover {
   text-decoration: underline dotted;
-}
-
-/* Sparkle shown in the tooltip while the sub-expression is being evaluated. */
-.tooltip-sparkle {
-  display: inline-block;
-  animation: sparkle 0.8s ease-in-out infinite;
 }
 
 .tooltip-sparkle-container {
@@ -1157,40 +640,6 @@ lightning-combobox {
   animation: magicSparkle2 1.9s ease-in-out 0.9s infinite;
 }
 
-/* ========================================
-   No Access View
-   ======================================== */
-.no-access-container {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  padding: 60px 40px;
-  text-align: center;
-  min-height: 400px;
-}
-
-.no-access-image {
-  width: 200px;
-  height: 200px;
-  margin-bottom: 24px;
-  opacity: 0.7;
-}
-
-.no-access-title {
-  font-size: 24px;
-  font-weight: 700;
-  color: #3e3e3c;
-  margin-bottom: 12px;
-}
-
-.no-access-message {
-  font-size: 14px;
-  color: #706e6b;
-  max-width: 500px;
-  line-height: 1.5;
-}
-
 @keyframes magicSparkle1 {
   0%, 100% {
     transform: scale(0);
@@ -1255,88 +704,6 @@ lightning-combobox {
   cursor: help;
 }
 
-.collapse-hover {
-  cursor: pointer;
-}
-
-/* ========================================
-   Loading Animation
-   ======================================== */
-.sparkle-loader {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  padding: 3rem 2rem;
-}
-
-.sparkle-container {
-  position: relative;
-  width: 60px;
-  height: 60px;
-  cursor: default;
-}
-
-.sparkle {
-  position: absolute;
-  font-size: 24px;
-  filter: brightness(0) saturate(100%) invert(22%) sepia(47%) saturate(2471%) hue-rotate(256deg) brightness(91%) contrast(94%);
-  animation: sparkle 1.5s ease-in-out infinite;
-}
-
-.sparkle:nth-child(1) {
-  top: 0;
-  left: 50%;
-  transform: translateX(-50%);
-  animation-delay: 0s;
-}
-
-.sparkle:nth-child(2) {
-  top: 50%;
-  right: 0;
-  transform: translateY(-50%);
-  animation-delay: 0.3s;
-}
-
-.sparkle:nth-child(3) {
-  bottom: 0;
-  left: 50%;
-  transform: translateX(-50%);
-  animation-delay: 0.6s;
-}
-
-.sparkle:nth-child(4) {
-  top: 50%;
-  left: 0;
-  transform: translateY(-50%);
-  animation-delay: 0.9s;
-}
-
-@keyframes sparkle {
-  0%, 100% {
-    opacity: 0.3;
-    transform: translate(-50%, -50%) scale(0.8);
-  }
-  50% {
-    opacity: 1;
-    transform: translate(-50%, -50%) scale(1.2);
-  }
-}
-
-.loading-text {
-  margin-top: 1rem;
-  font-size: 14px;
-  color: #5d4d65;
-  text-align: center;
-}
-
-/* ========================================
-   Large Textarea
-   ======================================== */
-.large-textarea {
-  --slds-c-textarea-sizing-min-height: 200px;
-  min-height: 200px;
-}
 /* ========================================
    Prettifier panel inside the SLDS modal (Inspect page integration)
    ======================================== */
